@@ -1,5 +1,4 @@
 import type { Endpoint, HttpMethod, ParsedSpec } from "./types";
-import SwaggerParser from "@apidevtools/swagger-parser";
 import type { OpenAPIV3 } from "openapi-types";
 
 const METHODS = [
@@ -17,14 +16,51 @@ function generateId(): string {
   return Math.random().toString(36).substring(2, 9);
 }
 
-async function parseOpenAPISpec(
-  text: string,
-  specId: string
-): Promise<ParsedSpec> {
-  // Parse and validate the spec but keep $ref pointers intact
-  // to avoid circular references that can't be serialized to JSON
-  // SwaggerParser handles both JSON and YAML formats
-  const parsed = (await SwaggerParser.parse(text)) as OpenAPIV3.Document;
+/**
+ * Simple dereferencer that resolves $ref pointers within the same document.
+ * Does not handle external file references.
+ */
+function resolveRefs<T>(obj: T, root: T, visited = new Set<unknown>()): T {
+  if (obj === null || typeof obj !== "object") {
+    return obj;
+  }
+
+  // Handle circular references
+  if (visited.has(obj)) {
+    return obj;
+  }
+
+  if (Array.isArray(obj)) {
+    return obj.map((item) => resolveRefs(item, root, visited)) as unknown as T;
+  }
+
+  visited.add(obj);
+  const result: Record<string, unknown> = {};
+
+  for (const [key, value] of Object.entries(obj)) {
+    if (key === "$ref" && typeof value === "string" && value.startsWith("#")) {
+      // Resolve local reference
+      const path = value.slice(1).split("/").filter(Boolean);
+      let current: unknown = root;
+      for (const segment of path) {
+        if (current === null || typeof current !== "object") {
+          break;
+        }
+        current = (current as Record<string, unknown>)[segment];
+      }
+      return resolveRefs(current as T, root, visited);
+    }
+    result[key] = resolveRefs(value, root, visited);
+  }
+
+  return result as T;
+}
+
+function parseOpenAPISpec(text: string, specId: string): ParsedSpec {
+  const raw = JSON.parse(text) as OpenAPIV3.Document;
+
+  // Resolve $ref pointers for serialization
+  const parsed = resolveRefs(raw, raw);
 
   const title = parsed.info?.title || "Untitled API";
   const version = parsed.info?.version || "1.0.0";
